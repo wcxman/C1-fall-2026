@@ -1,6 +1,6 @@
 # SYSTEM REQUIREMENTS
 * 64-bit Windows Installation
-* (Python 3.8)[https://www.python.org/downloads/] or later
+* (Python 3.8 to Python 3.14)[https://www.python.org/downloads/] (NOT 3.15!)
 * (git)[https://git-scm.com/install/] installed
 * Ability to connect two USB-A peripherals to your device
 
@@ -9,7 +9,7 @@
 2. Go to https://www.thorlabs.com/software-pages/ThorCam and navigate to the `Programming Interfaces` tab. From there, download the Windows SDK. 
 3. After downloading and unzipping `scientific_camera_interfaces-[VERSION_NUMBER]-[DATE]`, navigate to `scientific_camera_interfaces-[VERSION_NUMBER]-[DATE]\Scientific Camera Interfaces\SDK\Python Toolkit`. In this folder there will be a zip file named `thorlabs_tsi_camera_python_sdk_package.zip`. Copy that zip file into this repository. Do not unzip it. The copied zip file's path should be: `C:\\Path\To\C1-fall-2026\thorlabs_tsi_camera_python_sdk_package.zip`. 
 4. Copy the DLL files found in `scientific_camera_interfaces-[VERSION_NUMBER]-[DATE]\Scientific Camera Interfaces\SDK\Native Toolkit\dlls\Native_64_lib` into the `dlls` folder in this repository. Do not copy the entire folder, just the `.dll` files that are inside the folder. 
-5. In powershell, navigate to this directory with `cd C:\\Path\To\C1-fall-2026`. Next, run `python -m venv .venv`. This initializes a python virtual environment.
+5. In powershell, navigate to this directory with `cd C:\\Path\To\C1-fall-2026`. Next, run `py -[VERSION NUMBER] -m venv .venv`. For example, with python 3.14, `py -3.14 -m venv .venv` This initializes a python virtual environment.
 6. Activate the virtual environment by running `.\.venv\Scripts\Activate.ps1` in powershell. After running that command, you will be in the virtual environment. Run `pip install -r requirements.txt` in powershell to install the correct dependency versions in the virtual environment. If this does not work, try `python -m pip install -r requirements.txt`. 
 
 # HOW TO USE
