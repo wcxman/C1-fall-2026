@@ -16,17 +16,22 @@
 2. In powershell, navigate to this directory with `cd C:\\Path\To\C1-fall-2026` and activate the python virtual environment with `.\.venv\Scripts\Activate.ps1`.
 3. Run `python python/capture.py` to capture ten images in series. These images will be saved in `captures/capture_[yr]-[mo]-[day]_[hr]-[min]-[sec]-[usec].tif`. 
 
+## Capture + SIM reconstruction in one command
+```
+python python/sim_run.py --patterns patterns/period_9.4cam_3ph
+```
+`--patterns` must be the pattern folder (made by `python/sim_patterns.py`) whose BMPs are flashed on the LightCrafter, in order, so that flash image `i` is manifest index `i`. The script shows each pattern, takes one software-triggered exposure per pattern (so a frame can never catch the previous pattern), then reconstructs. Everything goes in `captures/sim_[yr]-[mo]-[day]_[hr]-[min]-[sec]/`:
+* `raw/`: one `.tif` per pattern, `dark.tif`, and `stack.tif` with all of them
+* `reconstruction/`: `reconstruction.tif` (SIM, float32), `widefield.tif`, PNG previews, a widefield-vs-SIM comparison, their spectra, and `reconstruction_params.json` (fitted fringe period/angle, modulation depth and OTF cutoff for each angle)
+
+Check the printed modulation and overlap correlation for each angle. If they are low (the script warns), the fringes were not resolved, and that angle adds mostly noise. Useful options: `--exposure-us`, `--led-green`, `--settle-ms`, `--wiener` (raise it if the result is noisy), `--cutoff` (OTF cutoff in cycles/px; by default it is fitted to the data). To re-run only the reconstruction on an existing capture, without hardware: `python python/sim_run.py --from captures/sim_...` 
+
 Note: Because the ThorLabs camera has a 10 bit sensor but most image processing softwares don't accept 10-bit .tif files, we instead cast our 10 bits of data into a 16-bit .tif file. If `shift_left` is passed as true to `capture_image()`, these 10 bits of data will occupy bits 6-15 of a 16-bit pixel value. Otherwise, they will occupy bits 0-9, which results in what appears to be an all-black image. If this image is put into photoshop or another image processing software and auto-contrasted, the expected data will appear.
 
 # CONTRIBUTING
 Thank you for contributing to this project! Some guidelines are given below:
 * If new python code adds dependencies, reflect this in `requirements.txt`. Run `pip freeze > requirements2.txt` to generate a new requirements text file, then replace everything but the line containing `./thorlabs_tsi_camera_python_sdk_package.zip` with every line in `requirements2.txt` except the line containing that zip file. Afterwards, make sure to delete `requirements2.txt` or whatever intermediate file you use. 
 * Any artifacts from code execution, such as captures, cache files, etc. should be added to `.gitignore` so they are not pushed to the repository. This keeps the repository clean!
-
-
-# Physical setup notes !TODO: REMOVE THIS?
-- DMD lens to middle of standalone lens is 8.5 cm
-- Standalone lens to pixel array (a bit past filter base) is 6.5 cm
 
 # Acknowledgements 
 - First and foremost, we would like to thank Dr. Charles DiMarzio for overlooking this project and his valuable insight throughout the entire process. 

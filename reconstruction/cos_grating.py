@@ -7,6 +7,7 @@ import math
 
 import cv2
 import numpy as np
+import itertools
 
 
 def _imrotate_nearest_loose(image: np.ndarray, angle: float) -> np.ndarray:
@@ -85,3 +86,73 @@ def cos_grating(angle: float,
 
     i_rotated = _imrotate_nearest_loose(i_full, angle)
     return _center_crop(i_rotated, output_size)
+
+
+def square_grating(angle: float,
+                   output_size,
+                   grating_wavelength: float,
+                   phase_shift: float,
+                   duty_cycle: float = 0.5) -> np.ndarray:
+    """
+    Binary (square-wave) counterpart of cos_grating, with the same
+    conventions: same 1-based index, rotation, cropping, and phase
+    reference. Each "on" bar is centred on a peak of the equivalent
+    cos_grating, so phase_shift moves the bars exactly as it moves the
+    cosine.
+
+    Parameters
+    ----------
+    angle              : grating rotation in degrees (counterclockwise)
+    output_size        : (rows, cols) of the returned image, e.g. image.shape
+    grating_wavelength : period of the grating in pixels
+    phase_shift        : phase offset of the grating in radians
+    duty_cycle         : fraction of each period that is on (default 0.5)
+
+    Returns
+    -------
+    float64 array of shape output_size with values in {0, 1}
+
+    Notes
+    -----
+    Bars can only fall on whole pixels. For an exact duty cycle and exact
+    phase steps, grating_wavelength * duty_cycle and
+    grating_wavelength * (phase step / 2*pi) should be whole numbers, e.g.
+    wavelength 6 with 120 degree steps gives 3 on / 3 off, shifted 2 px.
+    """
+    if not 0 < duty_cycle < 1:
+        raise ValueError(f"duty_cycle must be between 0 and 1, got {duty_cycle}.")
+
+    n = 5000
+
+    # Same 1-based index as cos_grating so both gratings share a phase reference.
+    index = np.arange(1, n + 1)
+
+    # Position within each period, in cycles: 0 at a cosine peak.
+    # Shifting by duty_cycle / 2 centres the on-region on that peak.
+    # Rounding guards against floating-point error flipping pixels that sit
+    # exactly on a bar edge (e.g. 1/3 is not exact in binary).
+    cycles = np.round(index / grating_wavelength
+                      + phase_shift / (2 * np.pi)
+                      + duty_cycle / 2, 9)
+    frac = cycles - np.floor(cycles)
+    i_square = (frac < duty_cycle).astype(np.float64)
+
+    # Every row is the same 1-D profile.
+    i_full = np.tile(i_square, (n, 1))
+
+    i_rotated = _imrotate_nearest_loose(i_full, angle)
+    return _center_crop(i_rotated, output_size)
+
+
+# Only when run directly: importing cos_grating (e.g. from
+# test_sim_reconstruction.py) used to write these BMPs into the current folder.
+# NOTE: these are drawn on a square grid, so on the DLP4500's diamond array the
+# 120/240 deg gratings come out squashed 2:1 vertically. Use
+# python/sim_patterns.py to generate patterns for the DMD.
+if __name__ == "__main__":
+    for phase, angle in itertools.product((0, 120, 240), repeat=2):
+        im = square_grating(angle=angle, output_size=(1140, 912),
+                            grating_wavelength=10,
+                            phase_shift=np.deg2rad(phase)) * 255
+        cv2.imwrite(f"phase_{phase}_angle_{angle}_square.bmp",
+                    np.round(im).astype(np.uint8))

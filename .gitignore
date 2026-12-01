@@ -4,3 +4,4 @@ dlls/*
 !dlls/README.md
 captures/
 __pycache__
+patterns/
