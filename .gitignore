@@ -5,3 +5,5 @@ dlls/*
 captures/
 __pycache__
 patterns/
+gui_settings.json
+python/sim_patterns.py.bak

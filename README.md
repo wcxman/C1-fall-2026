@@ -17,15 +17,87 @@
 2. In powershell, navigate to this directory with `cd C:\\Path\To\C1-fall-2026` and activate the python virtual environment with `.\.venv\Scripts\Activate.ps1`.
 3. Run `python python/capture.py` to capture ten images in series. These images will be saved in `captures/capture_[yr]-[mo]-[day]_[hr]-[min]-[sec]-[usec].tif`. 
 
+## GUI
+```
+python python/sim_gui.py
+```
+A simple window for the whole workflow. **Close ThorCam and the TI LightCrafter GUI first**.
+
+| Tab | What it does |
+|---|---|
+| **End to end** | Capture, reconstruct and (optionally) check the calibration, in one go. |
+| **Devices** | Check that the camera and DMD respond; show one flash image; step through the whole set; capture one test frame (prints brightness and saturation); measure fringe contrast for focusing. |
+| **Patterns** | Generate a pattern set (BMPs + `manifest.json`) in `patterns/`. |
+| **Capture** | Capture the pattern set only, into a new `captures/sim_<timestamp>/` folder. |
+| **Reconstruct** | Reconstruct the selected capture folder. No hardware needed. |
+| **Calibrate** | Recalibrate after the optics change. See [Recalibrating](#recalibrating). |
+
+Each step runs one of the scripts in `python/` in a separate process. **Stop** ends a capture cleanly after the current frame and releases the devices. The log pane is also saved to `captures/gui_log.txt`, warnings are shown in red, and settings are saved in `gui_settings.json`. The preview pane shows the latest test frame, contrast map or reconstruction.
+
+## A typical session
+1. **Devices → Check camera and DMD.** Both should report OK, and the DMD should report its input source as flash images.
+2. **Devices → Capture one frame** of the solid image (the index after the gratings, e.g. 9). Adjust exposure or LED current until it is bright but not saturated.
+3. If you moved or refocused anything: **Devices → Measure fringe contrast** while you focus (see [Focusing](#focusing-the-dmd-image)), then **Calibrate → Recalibrate now**.
+4. **End to end → Run.** Check the modulation printed for each angle and the comparison image in the preview pane.
+
+## Pattern sets
+Generate a set with the **Patterns** tab or `python python/sim_patterns.py`. The BMPs must then be flashed onto the LightCrafter **in filename order** with the TI LightCrafter 4500 GUI, so that flash image `i` is file `i`. If the TI tool rejects the 8-bit BMPs, generate them as 24-bit.
+
+Prefer sets with the period given in **DMD mirrors** and **fixed angles** (e.g. `--period 6 --dmd-units --fixed-angles --angles 30 150 270`, the gratings of the `period_6dmd_3ph` set). Their bitmaps do not depend on the calibration, so they never need flashing again after the optics change. Sets given in camera pixels are drawn using the current calibration and must be regenerated and flashed again after each recalibration to keep their period.
+
+## Focusing the DMD image
+The fringes must be sharp on the sample for SIM to work. **Devices → Measure fringe contrast** (or `python python/hw_tools.py contrast --patterns <set> --repeat`) shows the three phases of one angle and prints the median fringe modulation over the illuminated area. With **Keep measuring until Stop** ticked it repeats every few seconds, so you can adjust focus and watch the number. Higher is better. Compare readings with each other: the absolute value depends on the sample. The preview shows a modulation map (white = high contrast), which also shows whether part of the field is out of focus. If the printed period is far from what the calibration predicts, it says so; recalibrate first.
+
+## Recalibrating
+The software needs to know how the DMD maps onto the camera (`DMD_TO_CAMERA` in `python/sim_patterns.py`). **Recalibrate after moving, refocusing or swapping any optics.** 
+
+* GUI: **Calibrate → Recalibrate now (capture, fit, apply)**, with the flashed pattern set selected.
+* Command line: `python python/recalibrate.py --patterns patterns/period_6dmd_3ph`
+
+It captures the pattern set, finds each angle's fringes, fits the calibration, refines it from a full reconstruction and checks the result. If every check passes, it writes the new matrix into `sim_patterns.py` (old file kept as `sim_patterns.py.bak`, old value in a comment) and updates the pattern set's `manifest.json` (old copy kept beside it with a date). The bitmaps don't change, so **the DMD does not need to be flashed again**. 
+
+To recalibrate from an existing capture, use **Recalibrate from the selected capture folder** (or add `--capture-dir captures/sim_...`). **Check calibration only** (or `--dry-run`) reports without changing anything.
+
+Error messages if one or more checks fail:
+
+| Message | What to do |
+|---|---|
+| Fringes too weak or not found at angle ... | Focus the DMD image on the sample (see above), raise the exposure, and check that the selected pattern set is the one flashed. Use a sample with some flat or bright area. |
+| The angles disagree on magnification ... | One fringe was misidentified. Improve focus or exposure and try again. If the magnification changed by more than 3x, give `--period-range MIN MAX` (camera px) around the true fringe period. |
+| Rough / refined fit residual ... above 5% | The fringes found don't match the pattern set's geometry. Check that the right pattern set is selected. |
+| The capture was taken with a different pattern set ... | Select the pattern set that was flashed when the capture was taken. |
+| Weak fringes at angle(s) ... in the reconstruction | As for weak fringes above. |
+
+A residual of 2-5% is accepted with a note. Other pattern sets in `patterns/` keep the old calibration until you recalibrate with them selected or regenerate them.
+
+## Capture settings
+* **Exposure 16667 us (one DMD video frame) or a multiple of it.** The LightCrafter builds each image over a 16.7 ms frame, so we need the exposure to capture the frame.
+* **Lower the LED current rather than the exposure** to avoid saturation (LED 70 at 16.67 ms worked on the USAF target). The camera clips at 1022; saturated lines are marked `SATURATED`.
+* **Settle time 500 ms.** The DMD takes 100-200 ms to switch images after a load command.
+* **Dark frame.** The dark frame (camera offset and room light, subtracted from every image) is taken with the LightCrafter's LEDs **switched off**. If the dark frame still shows illumination, the capture warns, saves it as `dark_rejected.tif` and does not use it. If a run is killed while the LEDs are off, the next script that connects to the DMD switches them back on. Pattern sets therefore do not need a dark image.
+
 ## Capture + SIM reconstruction in one command
 ```
-python python/sim_run.py --patterns patterns/period_9.4cam_3ph
+python python/sim_run.py --patterns patterns/period_6dmd_3ph --exposure-us 16667 --led-green 70 --settle-ms 500
 ```
 `--patterns` must be the pattern folder (made by `python/sim_patterns.py`) whose BMPs are flashed on the LightCrafter, in order, so that flash image `i` is manifest index `i`. The script shows each pattern, takes one software-triggered exposure per pattern (so a frame can never catch the previous pattern), then reconstructs. Everything goes in `captures/sim_[yr]-[mo]-[day]_[hr]-[min]-[sec]/`:
 * `raw/`: one `.tif` per pattern, `dark.tif`, and `stack.tif` with all of them
 * `reconstruction/`: `reconstruction.tif` (SIM, float32), `widefield.tif`, PNG previews, a widefield-vs-SIM comparison, their spectra, and `reconstruction_params.json` (fitted fringe period/angle, modulation depth and OTF cutoff for each angle)
 
-Check the printed modulation and overlap correlation for each angle. If they are low (the script warns), the fringes were not resolved, and that angle adds mostly noise. Useful options: `--exposure-us`, `--led-green`, `--settle-ms`, `--wiener` (raise it if the result is noisy), `--cutoff` (OTF cutoff in cycles/px; by default it is fitted to the data). To re-run only the reconstruction on an existing capture, without hardware: `python python/sim_run.py --from captures/sim_...` 
+Check the printed modulation and overlap correlation for each angle. If they are low (the script warns), the fringes were not resolved, and that angle adds mostly noise. Useful options: `--exposure-us`, `--led-green`, `--settle-ms`, `--wiener` (raise it if the result is noisy), `--cutoff` (OTF cutoff in cycles/px; by default it is fitted to the data), `--no-reconstruct` (capture only). To re-run only the reconstruction on an existing capture, without hardware: `python python/sim_run.py --from captures/sim_...` 
+
+## Scripts
+| Script | Purpose |
+|---|---|
+| `sim_gui.py` | The GUI. |
+| `sim_run.py` | Capture a pattern set and reconstruct it. |
+| `sim_reconstruct.py` | Reconstruct a capture folder. |
+| `sim_patterns.py` | Generate pattern sets; holds the calibration `DMD_TO_CAMERA`. |
+| `recalibrate.py` | One-step recalibration (see above). |
+| `fit_calibration.py` | Lower-level: fit the calibration from a capture whose fringes the reconstruction already found. |
+| `hw_tools.py` | `check`, `show`, `cycle`, `capture` (add `--led-off` for a dark frame) and `contrast` commands for testing the devices. |
+| `dmd_led.py` | Switches the LightCrafter's LEDs fully off and back on, for dark frames. |
+| `capture.py`, `dmd.py` | Original simple test scripts. |
 
 Note: Because the ThorLabs camera has a 10 bit sensor but most image processing softwares don't accept 10-bit .tif files, we instead cast our 10 bits of data into a 16-bit .tif file. If `shift_left` is passed as true to `capture_image()`, these 10 bits of data will occupy bits 6-15 of a 16-bit pixel value. Otherwise, they will occupy bits 0-9, which results in what appears to be an all-black image. If this image is put into photoshop or another image processing software and auto-contrasted, the expected data will appear.
 

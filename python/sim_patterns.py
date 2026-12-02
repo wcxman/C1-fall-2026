@@ -68,12 +68,14 @@ ROW_PITCH_UM = 6161.4 / 1140       # 5.405 um, half the column pitch
 ODD_ROW_SHIFT = 0.5
 
 # DMD physical coordinates (column pitches) -> camera pixels. Fitted on
-# 2026-11-24 from the 5 px bar captures (fringe vectors at 0/120/240 deg, fit
-# residual < 1 %). It includes a mirror flip (det < 0), ~1.5 deg rotation and
-# ~2.7 % anisotropy from the relay optics. Re-fit with fit_dmd_to_camera()
-# after moving or refocusing any optics.
-DMD_TO_CAMERA = np.array([[1.5704, -0.0278],
-                          [-0.0405, -1.5314]])
+# 2026-12-01 with python/fit_calibration.py from captures/sim_26-12-01_17-03-55
+# (period_6dmd_3ph set, USAF target; fit residual 2.0 %). It includes a mirror
+# flip (det < 0), ~1.5 deg rotation and ~7 % anisotropy from the relay optics.
+# Previous fit (2026-11-24, before the optics changed, 1.7x lower magnification):
+# [[1.5704, -0.0278], [-0.0405, -1.5314]].
+# Re-fit with python/fit_calibration.py after moving or refocusing any optics.
+DMD_TO_CAMERA = np.array([[2.6999, -0.0817],
+                          [-0.0063, -2.5307]])
 
 # Reciprocal lattice of the mirror lattice (basis e1 = (1, 0), e2 = (1/2, 1/2)
 # in column pitches): b1 = (1, -1), b2 = (0, 2).

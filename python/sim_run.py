@@ -41,9 +41,57 @@ DLL_DIR = os.path.join(REPO_DIR, "dlls")
 CAPTURE_ROOT = os.path.join(REPO_DIR, "captures")
 
 
+# The dark frame is taken with the LEDs switched off, so it should be uniform.
+# If it is brighter where the illumination falls, the LED was not fully off.
+# (Mirrors-off dark frames measured 2026-12-01: clean 0.04 %; ones showing a
+# copy of an earlier pattern 1.7-6 %.)
+DARK_MAX_FRACTION = 0.005
+
+
+def dark_fraction(dark, frames):
+    """
+    How much brighter a dark frame is inside the illuminated area than outside
+    it, as a fraction of the same difference in the lit frames already
+    captured. Uses the solid frame if there is one, else twice the first
+    grating (a grating lights half the mirrors). Returns None if there is
+    nothing to compare with.
+    """
+    solid = next((f for n, f in frames.items() if n.endswith("_solid.tif")), None)
+    if solid is not None:
+        ref = solid.astype(float)
+    elif frames:
+        ref = 2.0 * next(iter(frames.values())).astype(float)
+    else:
+        return None
+    dark = dark.astype(float)
+    top = np.percentile(ref, 99)
+    lit, unlit = ref > 0.5 * top, ref < 0.05 * top
+    if not lit.any():
+        return None
+    if unlit.sum() > 1000:
+        d_bg, r_bg = dark[unlit].mean(), ref[unlit].mean()
+    else:                        # illumination fills the frame: use the darkest pixels as background
+        d_bg, r_bg = np.percentile(dark, 5), np.percentile(ref, 5)
+    return float(max(dark[lit].mean() - d_bg, 0) / max(ref[lit].mean() - r_bg, 1e-9))
+
+
+class StopRequested(Exception):
+    """Raised between patterns when the user asks to stop (see stop_requested)."""
+
+
+def stop_requested():
+    """True once the file named by $SIM_STOP_FILE exists (the GUI creates it to stop a run)."""
+    path = os.environ.get("SIM_STOP_FILE")
+    return bool(path) and os.path.exists(path)
+
+
 def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
             led_green=255, dark=True, show=True):
-    """Capture every grating (+ solid, + dark) pattern of a set into out_dir/raw."""
+    """
+    Capture every grating (+ solid) pattern of a set into out_dir/raw, then
+    (if dark) a dark frame with the LEDs switched off. A dark pattern in the
+    set is not needed and not used.
+    """
     # Hardware imports live here so --from works on a machine without the SDKs.
     try:
         os.add_dll_directory(DLL_DIR)
@@ -51,11 +99,11 @@ def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
         print(f"DLL directory not found at {DLL_DIR} ({e}). Follow the one-time setup in the README.")
     from thorlabs_tsi_sdk.tl_camera import TLCameraSDK
     import camera
+    import dmd_led
     from load_dlpc350 import DLPC350
 
     manifest = sr.load_manifest(pattern_dir)
-    entries = [e for e in manifest["patterns"]
-               if e["kind"] in ("grating", "solid") or (dark and e["kind"] == "dark")]
+    entries = [e for e in manifest["patterns"] if e["kind"] in ("grating", "solid")]
     raw_dir = os.path.join(out_dir, "raw")
     os.makedirs(raw_dir, exist_ok=True)
     shutil.copy(os.path.join(pattern_dir, "manifest.json"), out_dir)
@@ -66,6 +114,7 @@ def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
     dmd = DLPC350()
     if not dmd.connectDLP():
         raise RuntimeError("Could not connect to the DLP LightCrafter over USB.")
+    dmd_led.restore_if_needed(dmd)
     dmd.setLEDCurrent(r=0, g=led_green, b=0)
 
     frames, saturated = {}, {}
@@ -76,37 +125,46 @@ def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
         with sdk.open_camera(cams[0]) as tl_camera:
             camera.init_camera_triggered(tl_camera, exposure_time_us=exposure_us)
             full_scale = (2 ** getattr(tl_camera, "bit_depth", 10) - 1) << 6
+            # The CS165MU clips at 1022, not 1023 (measured 2026-12-01), so count
+            # anything within one count of full scale as saturated.
+            sat_level = full_scale - (1 << 6)
+            def keep(name, img, label):
+                tif.imwrite(os.path.join(raw_dir, name), img, photometric="minisblack")
+                frames[name] = img
+                sat = float(np.mean(img >= sat_level))
+                saturated[name] = sat
+                print(f"[{label}] {name:28s} max {int(img.max()) >> 6:4d}/"
+                      f"{full_scale >> 6}" + (f"  SATURATED {sat:.2%}" if sat > 1e-4 else ""))
+                if show:
+                    cv2.imshow("SIM capture", img)
+                    cv2.waitKey(1)
+
             try:
                 for e in entries:
+                    if stop_requested():
+                        raise StopRequested
                     dmd.loadImage(e["index"])
                     time.sleep(settle_ms / 1000)       # flash load + buffer swap
-                    img = camera.capture_triggered(tl_camera, shift_left=True)
-                    name = "dark.tif" if e["kind"] == "dark" else sr.capture_name(e)
-                    tif.imwrite(os.path.join(raw_dir, name), img, photometric="minisblack")
-                    frames[name] = img
-                    sat = float(np.mean(img >= full_scale))
-                    saturated[name] = sat
-                    print(f"[{e['index']:2d}] {name:28s} max {int(img.max()) >> 6:4d}/"
-                          f"{full_scale >> 6}" + (f"  SATURATED {sat:.2%}" if sat > 1e-4 else ""))
-                    if show:
-                        cv2.imshow("SIM capture", img)
-                        cv2.waitKey(1)
+                    keep(sr.capture_name(e), camera.capture_triggered(tl_camera, shift_left=True),
+                         f"{e['index']:2d}")
+                if dark and not stop_requested():
+                    # The DMD keeps showing the last pattern, so any light that
+                    # still gets through shows up in the uniformity check below.
+                    with dmd_led.leds_off(dmd, settle_s=settle_ms / 1000):
+                        img = camera.capture_triggered(tl_camera, shift_left=True)
+                    frac = dark_fraction(img, frames)
+                    name = "dark.tif"
+                    if frac is not None and frac > DARK_MAX_FRACTION:
+                        print(f"WARNING: the LED-off dark frame still shows the illumination "
+                              f"({frac:.1%} of the lit frames), so the LED did not switch off "
+                              "fully. Not using it.")
+                        name = "dark_rejected.tif"
+                    keep(name, img, "LED off")
             finally:
                 tl_camera.disarm()
                 dmd.loadImage(0)
     if show:
         cv2.destroyAllWindows()
-
-    # If the flash has no dark image at that index the DMD keeps showing the
-    # last pattern, so a "dark" frame as bright as the solid one is discarded.
-    if "dark.tif" in frames:
-        solid = next((frames[n] for n in frames if n.endswith("_solid.tif")), None)
-        ref = solid if solid is not None else frames[next(iter(frames))]
-        if frames["dark.tif"].mean() > 0.5 * ref.mean():
-            print("WARNING: the dark frame is not dark (is the dark pattern flashed at "
-                  "that index?). Not using it.")
-            os.replace(os.path.join(raw_dir, "dark.tif"), os.path.join(raw_dir, "dark_rejected.tif"))
-            frames["dark_rejected.tif"] = frames.pop("dark.tif")
 
     tif.imwrite(os.path.join(raw_dir, "stack.tif"), np.stack(list(frames.values())),
                 photometric="minisblack", imagej=True)
@@ -116,9 +174,15 @@ def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
             "time": datetime.now().isoformat(timespec="seconds")}
     with open(os.path.join(out_dir, "capture_info.json"), "w") as f:
         json.dump(info, f, indent=2)
-    if max(saturated.values()) > 1e-3:
-        print("WARNING: some captures are saturated; lower --exposure-us or --led-green. "
+    # Only the grating frames go into the reconstruction; a saturated solid
+    # frame is harmless (it is brighter than any grating at the same settings).
+    grating_sat = [saturated[sr.capture_name(e)] for e in entries if e["kind"] == "grating"]
+    if grating_sat and max(grating_sat) > 1e-3:
+        print("WARNING: some grating captures are saturated; lower --exposure-us or --led-green. "
               "Saturation distorts the fringes and the reconstruction.")
+    elif max(saturated.values()) > 1e-3:
+        print("Note: the solid frame is saturated. It is not used in the reconstruction, "
+              "so this does not affect the result.")
 
 
 def main():
@@ -133,6 +197,7 @@ def main():
     p.add_argument("--led-green", type=int, default=255, help="green LED current 0-255")
     p.add_argument("--no-dark", action="store_true", help="do not capture the dark pattern")
     p.add_argument("--no-show", action="store_true", help="do not show captures in a window")
+    p.add_argument("--no-reconstruct", action="store_true", help="capture only; skip reconstruction")
     sr.add_reconstruction_args(p)
     a = p.parse_args()
 
@@ -141,12 +206,19 @@ def main():
     else:
         out_dir = a.out or os.path.join(
             CAPTURE_ROOT, "sim_" + datetime.now().strftime("%y-%m-%d_%H-%M-%S"))
-        acquire(a.patterns, out_dir, exposure_us=a.exposure_us, settle_ms=a.settle_ms,
-                led_green=a.led_green, dark=not a.no_dark, show=not a.no_show)
+        try:
+            acquire(a.patterns, out_dir, exposure_us=a.exposure_us, settle_ms=a.settle_ms,
+                    led_green=a.led_green, dark=not a.no_dark, show=not a.no_show)
+        except StopRequested:
+            print(f"Stopped by user. Partial captures are in {os.path.abspath(out_dir)}")
+            return 2
         print(f"Saved captures to {os.path.abspath(out_dir)}")
 
-    sr.reconstruct_dir(out_dir, **sr.reconstruction_kwargs(a))
+    if not a.no_reconstruct:
+        sr.reconstruct_dir(out_dir, **sr.reconstruction_kwargs(a))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    sys.exit(main())
