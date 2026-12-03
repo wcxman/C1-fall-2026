@@ -38,9 +38,14 @@ DEFAULTS = {
     "fixed_angles": True, "dark": False, "rgb24": False,
     "index": "0", "single_led_off": False, "cycle_delay": "1.0", "contrast_angle": "1", "contrast_repeat": True,
     "no_dark": False, "show_window": False,
-    "cutoff": "", "wiener": "0.1", "upsample": "auto", "no_refine": False,
+    "cutoff": "", "wiener": "", "upsample": "auto", "no_refine": False,
+    "method": "original (default)", "attenuation": "0.99", "attenuation_width": "0.15",
+    "normalize": True,
     "e2e_capture": True, "e2e_recon": True, "e2e_fit": False,
 }
+
+
+METHODS = ["original (default)", "standard (less honeycomb)"]
 
 
 class StepError(Exception):
@@ -68,6 +73,8 @@ class App:
         self.preview_img = None
         self.v = {}
         saved = self._load_settings()
+        if saved.get("method") not in METHODS:   # older settings files: back to the default method
+            saved.pop("method", None)
         for k, d in DEFAULTS.items():
             val = saved.get(k, d)
             self.v[k] = tk.BooleanVar(value=bool(val)) if isinstance(d, bool) else tk.StringVar(value=str(val))
@@ -209,20 +216,31 @@ class App:
     def _tab_reconstruct(self, nb):
         f = self._tab(nb, "Reconstruct", "Reconstructs the selected capture folder (no hardware needed). "
                       "Results go to <capture folder>/reconstruction.")
-        self._field(f, 1, "OTF cutoff (cycles/px)", "cutoff", 8, "blank = fit from the data")
-        self._field(f, 2, "Wiener parameter", "wiener", 8, "raise if the result is noisy")
-        ttk.Label(f, text="Upsample").grid(row=3, column=0, sticky="w")
+        ttk.Label(f, text="Method").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(f, textvariable=self.v["method"], state="readonly", width=26,
+                     values=METHODS).grid(row=1, column=1, columnspan=2, sticky="w", padx=4)
+        ttk.Label(f, text="Original is the default method. Standard (optional) weights each angle by its "
+                          "fringe contrast and suppresses honeycomb artifacts, using the three settings below.",
+                  foreground="gray30", wraplength=560, justify="left").grid(row=2, column=0, columnspan=3, sticky="w")
+        self._field(f, 3, "OTF cutoff (cycles/px)", "cutoff", 8, "blank = fit from the data")
+        self._field(f, 4, "Wiener parameter", "wiener", 8, "blank = default (0.1 original, 0.01 standard); raise if noisy")
+        self._field(f, 5, "Honeycomb suppression", "attenuation", 8, "0-1, 0 = off (standard method only)")
+        self._field(f, 6, "Suppression width", "attenuation_width", 8, "fraction of the cutoff")
+        ttk.Checkbutton(f, text="Equalise frame brightness within each angle (standard method only)",
+                        variable=self.v["normalize"]).grid(row=7, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, text="Upsample").grid(row=8, column=0, sticky="w")
         ttk.Combobox(f, textvariable=self.v["upsample"], state="readonly", width=6,
-                     values=["auto", "1", "2"]).grid(row=3, column=1, sticky="w", padx=4)
-        ttk.Checkbutton(f, text="Use manifest fringe vectors as-is (don't refine k)", variable=self.v["no_refine"]).grid(row=4, column=0, columnspan=3, sticky="w")
-        self._btn(f, "Reconstruct capture folder", lambda: self.run([self.step_recon()]), 5)
+                     values=["auto", "1", "2"]).grid(row=8, column=1, sticky="w", padx=4)
+        ttk.Checkbutton(f, text="Use manifest fringe vectors as-is (don't refine k)", variable=self.v["no_refine"]).grid(row=9, column=0, columnspan=3, sticky="w")
+        self._btn(f, "Reconstruct capture folder", lambda: self.run([self.step_recon()]), 10)
 
     def _tab_calibrate(self, nb):
         f = self._tab(nb, "Calibrate", "Recalibrate after moving or refocusing any optics. It captures the "
                       "selected pattern set, finds the fringes (no matter how much the magnification changed), "
                       "fits the calibration, checks it, and writes it into python/sim_patterns.py and the "
                       "pattern set's manifest, keeping backups. The bitmaps are not changed, so the DMD does "
-                      "not need to be flashed again. If a check fails, nothing is changed and the log says why.")
+                      "not need to be flashed again. If a check fails, nothing is changed and the log says why. "
+                      "Each camera frame appears in the preview pane as it is captured (saturated pixels in red).")
         self._btn(f, "Recalibrate now (capture, fit, apply)", lambda: self.recalibrate(capture=True), 1)
         self._btn(f, "Recalibrate from the selected capture folder", lambda: self.recalibrate(capture=False), 2)
         self._btn(f, "Check calibration only (changes nothing)", lambda: self.run([self.step_recal(False, True)]), 3)
@@ -326,9 +344,15 @@ class App:
             a = [script("sim_reconstruct.py"), self._capture_dir()]
             cutoff = self._num("cutoff", "OTF cutoff", float, 0.01, 0.5, blank_ok=True)
             a += ["--cutoff", str(cutoff)] if cutoff is not None else []
-            a += ["--wiener", str(self._num("wiener", "Wiener parameter", float, 0.0001, 10))]
+            wiener = self._num("wiener", "Wiener parameter", float, 0.0001, 10, blank_ok=True)
+            a += ["--wiener", str(wiener)] if wiener is not None else []
             a += ["--upsample", self.v["upsample"].get() or "auto"]
             a += ["--no-refine-k"] if self.v["no_refine"].get() else []
+            if self.v["method"].get().startswith("standard"):
+                a += ["--weighting", "modulation",
+                      "--attenuation", str(self._num("attenuation", "Honeycomb suppression", float, 0, 1)),
+                      "--attenuation-width", str(self._num("attenuation_width", "Suppression width", float, 0.01, 1))]
+                a += ["--normalize"] if self.v["normalize"].get() else []
             return a
         return ("Reconstruct", argv, False)
 

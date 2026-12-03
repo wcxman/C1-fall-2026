@@ -29,7 +29,7 @@ A simple window for the whole workflow. **Close ThorCam and the TI LightCrafter 
 | **Devices** | Check that the camera and DMD respond; show one flash image; step through the whole set; capture one test frame (prints brightness and saturation); measure fringe contrast for focusing. |
 | **Patterns** | Generate a pattern set (BMPs + `manifest.json`) in `patterns/`. |
 | **Capture** | Capture the pattern set only, into a new `captures/sim_<timestamp>/` folder. |
-| **Reconstruct** | Reconstruct the selected capture folder. No hardware needed. |
+| **Reconstruct** | Reconstruct the selected capture folder. No hardware needed. The method is original by default; standard is optional. See [Reconstruction method](#reconstruction-method). |
 | **Calibrate** | Recalibrate after the optics change. See [Recalibrating](#recalibrating). |
 
 Each step runs one of the scripts in `python/` in a separate process. **Stop** ends a capture cleanly after the current frame and releases the devices. The log pane is also saved to `captures/gui_log.txt`, warnings are shown in red, and settings are saved in `gui_settings.json`. The preview pane shows the latest test frame, contrast map or reconstruction.
@@ -84,7 +84,29 @@ python python/sim_run.py --patterns patterns/period_6dmd_3ph --exposure-us 16667
 * `raw/`: one `.tif` per pattern, `dark.tif`, and `stack.tif` with all of them
 * `reconstruction/`: `reconstruction.tif` (SIM, float32), `widefield.tif`, PNG previews, a widefield-vs-SIM comparison, their spectra, and `reconstruction_params.json` (fitted fringe period/angle, modulation depth and OTF cutoff for each angle)
 
-Check the printed modulation and overlap correlation for each angle. If they are low (the script warns), the fringes were not resolved, and that angle adds mostly noise. Useful options: `--exposure-us`, `--led-green`, `--settle-ms`, `--wiener` (raise it if the result is noisy), `--cutoff` (OTF cutoff in cycles/px; by default it is fitted to the data), `--no-reconstruct` (capture only). To re-run only the reconstruction on an existing capture, without hardware: `python python/sim_run.py --from captures/sim_...` 
+Check the printed modulation and overlap correlation for each angle. If they are low (the script warns), the fringes were not resolved, and that angle adds little resolution. Useful options: `--exposure-us`, `--led-green`, `--settle-ms`, `--wiener` (raise it if the result is noisy), `--cutoff` (OTF cutoff in cycles/px; by default it is fitted to the data), `--no-reconstruct` (capture only). To re-run only the reconstruction on an existing capture, without hardware: `python python/sim_run.py --from captures/sim_...` 
+
+## Reconstruction method
+Each reconstruction uses only the 9 grating frames of one capture (3 angles x 3 phases), minus the dark frame. Nothing is averaged across captures. The fringe vector, phase and modulation of each angle and the OTF cutoff are fitted from that capture's own data. The method and every fitted value are saved in `reconstruction/reconstruction_params.json`, and the log prints a "Combining bands" line saying which method was used.
+
+**Original (default):** each side band is divided by its fitted modulation and weighted equally with the 0 band, with Wiener 0.1.
+
+**Standard (optional):** `--standard`, or Method = "standard (less honeycomb)" in the GUI. It changes three things:
+* **Modulation-weighted Wiener filter.** Each angle's side bands are weighted by that angle's fitted fringe modulation (the standard generalised Wiener filter). An angle with weak fringes then contributes little, instead of having its noise and errors amplified. Wiener parameter 0.01 unless given.
+* **OTF attenuation** (`--attenuation 0.99`, `--attenuation-width 0.15`). Each side band is suppressed near its own centre, where it only repeats the 0 band and carries most of the residual-fringe error. This is what removes the "honeycomb" artifact.
+* **Frame brightness equalisation** (`--normalize`). The three phase frames of each angle are scaled to the same mean brightness before the bands are separated.
+
+The three can also be used separately (`--weighting modulation`, `--attenuation`, `--normalize`).
+
+Measured on the foil capture `captures/sim_26-12-02_17-36-46` (fringe modulation 0.30 / 0.27 / 0.08), 10-90 % rise across the horizontal foil edge:
+
+| | edge 10-90 % | overshoot | honeycomb |
+|---|---|---|---|
+| widefield | 35.3 px | 0.6 % | none |
+| original | 22.8 px | 15.7 % | strong |
+| standard | 26.8 px | 0.6 % | almost gone |
+
+Part of the original method's sharper edge is ringing (the 15.7 % overshoot) from over-amplifying the weakest angle. A horizontal edge is sharpened mostly by the angle whose fringes run parallel to it, so edges in different directions gain differently. Improving the weakest angle's fringe contrast sharpens its edges more.
 
 ## Scripts
 | Script | Purpose |

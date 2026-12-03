@@ -75,6 +75,42 @@ def dark_fraction(dark, frames):
     return float(max(dark[lit].mean() - d_bg, 0) / max(ref[lit].mean() - r_bg, 1e-9))
 
 
+LIVE_DIR = os.path.join(CAPTURE_ROOT, "live")
+_live_count = 0
+
+
+def publish_preview(img, label, saturated=None, width=560):
+    """
+    Write a small 8-bit view of a camera frame and print a PREVIEW: line, which
+    makes the GUI show it. Saturated pixels (bool mask) are drawn red.
+    Alternates between two files and replaces each one in a single step, so the
+    GUI never reads a half-written image.
+    """
+    import cv2
+    global _live_count
+    _live_count += 1
+    os.makedirs(LIVE_DIR, exist_ok=True)
+    path = os.path.join(LIVE_DIR, f"live_{_live_count % 2}.png")
+    h, w = img.shape
+    size = (width, max(1, round(h * width / w))) if w > width else (w, h)
+    small = cv2.resize(img.astype(np.float32), size, interpolation=cv2.INTER_AREA)
+    lo, hi = np.percentile(small, [0.5, 99.8])
+    view = np.clip((small - lo) / max(hi - lo, 1e-9) * 255, 0, 255).astype(np.uint8)
+    view = cv2.cvtColor(view, cv2.COLOR_GRAY2BGR)
+    if saturated is not None:
+        sat = cv2.resize(saturated.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST) > 0
+        view[sat] = (0, 0, 255)
+    cv2.putText(view, label, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+    cv2.putText(view, label, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1, cv2.LINE_AA)
+    tmp = path + ".tmp.png"
+    cv2.imwrite(tmp, view)
+    try:
+        os.replace(tmp, path)
+    except OSError:              # the GUI is reading this file right now; skip this frame
+        return
+    print(f"PREVIEW: {path}", flush=True)
+
+
 class StopRequested(Exception):
     """Raised between patterns when the user asks to stop (see stop_requested)."""
 
@@ -86,11 +122,12 @@ def stop_requested():
 
 
 def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
-            led_green=255, dark=True, show=True):
+            led_green=255, dark=True, show=True, preview=False):
     """
     Capture every grating (+ solid) pattern of a set into out_dir/raw, then
     (if dark) a dark frame with the LEDs switched off. A dark pattern in the
-    set is not needed and not used.
+    set is not needed and not used. show opens an OpenCV window; preview sends
+    each frame to the GUI's preview pane instead (see publish_preview).
     """
     # Hardware imports live here so --from works on a machine without the SDKs.
     try:
@@ -138,6 +175,9 @@ def acquire(pattern_dir, out_dir, exposure_us=14000, settle_ms=300,
                 if show:
                     cv2.imshow("SIM capture", img)
                     cv2.waitKey(1)
+                if preview:
+                    publish_preview(img, f"[{label}] {os.path.splitext(name)[0]}  max "
+                                    f"{int(img.max()) >> 6}/{full_scale >> 6}", img >= sat_level)
 
             try:
                 for e in entries:

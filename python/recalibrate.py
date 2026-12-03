@@ -299,7 +299,7 @@ def main():
         if cap is None:
             cap = os.path.join(sim_run.CAPTURE_ROOT, "sim_" + datetime.now().strftime("%y-%m-%d_%H-%M-%S"))
             sim_run.acquire(a.patterns, cap, exposure_us=a.exposure_us, settle_ms=a.settle_ms,
-                            led_green=a.led_green, dark=True, show=False)
+                            led_green=a.led_green, dark=True, show=False, preview=True)
             print(f"Saved captures to {os.path.abspath(cap)}\n")
         recalibrate(a.patterns, cap, dry_run=a.dry_run,
                     period_range=tuple(a.period_range) if a.period_range else None,

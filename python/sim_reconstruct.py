@@ -265,25 +265,58 @@ def _refine_k(grid, S0, Sp, k_nom, cutoff, search_px):
     return k
 
 
-def reconstruct(images, manifest, dark=None, cutoff=None, wiener=0.1,
-                upsample="auto", refine_k=True, search_px=4, log=print):
+WIENER_DEFAULT = {"modulation": 0.01, "equal": 0.1}
+
+
+def reconstruct(images, manifest, dark=None, cutoff=None, wiener=None,
+                upsample="auto", refine_k=True, search_px=4, weighting="equal",
+                attenuation=0.0, attenuation_width=0.15, normalize=False,
+                widefield_wiener=0.1, log=print):
     """
     images   : dict mapping manifest pattern index -> 2-D camera image
     manifest : pattern manifest (see sim_patterns.py)
     dark     : optional dark frame, subtracted from every image
     cutoff   : OTF cutoff in cycles/camera px; fitted to the data if None
-    wiener   : Wiener parameter (larger = smoother, less noise)
+    wiener   : Wiener parameter (larger = smoother, less noise); None = the
+               default for the weighting (0.01 modulation, 0.1 equal)
     upsample : 1, 2 or "auto" (2 only if the extended passband passes camera Nyquist)
+    weighting: how the side bands are combined.
+               "equal" (default, the original method): each band is divided by
+               its modulation, then weighted like the 0 band. This strongly
+               amplifies weakly modulated angles.
+               "modulation" (opt-in "standard" method): generalised Wiener
+               filter; each band is weighted by its fitted modulation, so a
+               weakly modulated angle adds little noise or artifact.
+    attenuation, attenuation_width:
+               OTF attenuation (notch), off by default. Each side band is
+               suppressed near its own centre, where it only repeats the 0 band
+               and carries most of the residual-fringe ("honeycomb") error.
+               Strength 0-1 (0 = off), Gaussian width as a fraction of the cutoff.
+    normalize: scale the frames of each angle to the same mean brightness
+               before separating the bands (off by default).
+    widefield_wiener: Wiener parameter for the widefield comparison image only.
 
     Returns a dict with "sim", "widefield" (both on the output grid),
     "widefield_raw" (camera grid), their spectra, and "params" (what was fitted).
     """
+    if weighting not in WIENER_DEFAULT:
+        raise ValueError(f"weighting must be one of {list(WIENER_DEFAULT)}, got {weighting!r}.")
+    if wiener is None:
+        wiener = WIENER_DEFAULT[weighting]
     groups = grating_groups(manifest)
     shape = next(iter(images.values())).shape
     dark = 0.0 if dark is None else dark.astype(np.float64)
     raw = {e["index"]: images[e["index"]].astype(np.float64) - dark
            for g in groups for e in g["entries"]}
     widefield = np.mean(list(raw.values()), axis=0)
+    brightness_spread = {}
+    if normalize:
+        for g in groups:
+            means = {e["index"]: raw[e["index"]].mean() for e in g["entries"]}
+            target = np.mean(list(means.values()))
+            for i, m in means.items():
+                raw[i] = raw[i] * (target / m)
+            brightness_spread[g["angle"]] = float((max(means.values()) - min(means.values())) / target)
 
     # Fade every image to the same constant at its edges, so the FFT sees no
     # jump at the wrap-around (which would put a bright cross in the spectrum).
@@ -340,7 +373,16 @@ def reconstruct(images, manifest, dark=None, cutoff=None, wiener=0.1,
     den = np.zeros(big.shape)
     params = {"cutoff_cycles_per_px": cutoff, "wiener": wiener,
               "upsample": upsample, "dark_subtracted": not np.isscalar(dark),
-              "angles": []}
+              "weighting": weighting, "attenuation": attenuation,
+              "attenuation_width": attenuation_width, "normalize": normalize,
+              "frame_brightness_spread": brightness_spread,
+              "widefield_wiener": widefield_wiener, "angles": []}
+    sigma = attenuation_width * cutoff
+    log(f"Combining bands: {weighting} weighting, Wiener {wiener:g}, "
+        + (f"OTF attenuation {attenuation:g} (width {attenuation_width:g} x cutoff)" if attenuation > 0
+           else "no OTF attenuation")
+        + (", frame brightness equalised (spread " + ", ".join(f"{v:.1%}" for v in brightness_spread.values()) + ")"
+           if normalize else ", no brightness equalisation") + ".")
 
     # --- Pass 2, output grid: shift, scale and accumulate --------------------
     for s in seps:
@@ -356,8 +398,15 @@ def reconstruct(images, manifest, dark=None, cutoff=None, wiener=0.1,
         for name, band, sign in (("plus", s["Sp"], +1), ("minus", s["Sn"], -1)):
             B = big.shift_band(np.fft.ifft2(zero_pad_spectrum(band, upsample)), k, sign)
             a, corr, Hs = big.fit_scale(S0u, B, k, sign, cutoff)
-            num += Hs * (B / a)
-            den += Hs ** 2
+            if attenuation > 0:
+                d2 = (big.fx + sign * k[0]) ** 2 + (big.fy + sign * k[1]) ** 2
+                Hs = Hs * (1 - attenuation * np.exp(-d2 / (2 * sigma ** 2)))
+            if weighting == "modulation":    # B ~= a * Hs * S: weight by conj(a Hs)
+                num += np.conj(a) * Hs * B
+                den += (abs(a) * Hs) ** 2
+            else:                            # original: rescale to the 0 band, equal weight
+                num += Hs * (B / a)
+                den += Hs ** 2
             info[f"{name}_modulation"] = float(2 * abs(a))
             info[f"{name}_phase_deg"] = float(np.degrees(np.angle(a)))
             info[f"{name}_overlap_correlation"] = float(corr)
@@ -369,8 +418,9 @@ def reconstruct(images, manifest, dark=None, cutoff=None, wiener=0.1,
             f"overlap corr {info['plus_overlap_correlation']:.2f}"
             + (", phase steps reversed" if flipped else ""))
         if info["plus_modulation"] < 0.05 or info["plus_overlap_correlation"] < 0.2:
-            log(f"  WARNING: fringes at angle {g['angle']} are weak or k is wrong; this "
-                "angle will add mostly noise. Check focus, exposure and the pattern set.")
+            log(f"  WARNING: fringes at angle {g['angle']} are weak or k is wrong; this angle "
+                + ("adds little resolution" if weighting == "modulation" else "will add mostly noise")
+                + ". Check focus, exposure and the pattern set.")
 
     # --- Combine and apodize ------------------------------------------------
     apod = big.otf(cutoff + k_max)
@@ -379,7 +429,7 @@ def reconstruct(images, manifest, dark=None, cutoff=None, wiener=0.1,
 
     # Widefield on the same grid, Wiener-filtered the same way, for comparison.
     WF = zero_pad_spectrum(tapered_fft(widefield), upsample)
-    WF = WF * H0 / (H0 ** 2 + wiener ** 2) * big.otf(cutoff)
+    WF = WF * H0 / (H0 ** 2 + widefield_wiener ** 2) * big.otf(cutoff)
     widefield_up = np.real(np.fft.ifft2(WF))
 
     return {"sim": sim, "widefield": widefield_up, "widefield_raw": widefield,
@@ -394,9 +444,37 @@ def _to_uint8(a, lo_pct=0.5, hi_pct=99.8):
     return np.clip((a - lo) / max(hi - lo, 1e-12) * 255, 0, 255).astype(np.uint8)
 
 
-def _log_spectrum(S):
-    mag = np.log1p(np.abs(np.fft.fftshift(S)))
-    return _to_uint8(mag, 1, 99.99)
+def _save_spectra(spectra, upsample, path):
+    """
+    Plot centred log-magnitude spectra side by side, with frequency axes in
+    cycles per camera pixel, and save them as one PNG.
+
+    spectra: list of (title, unshifted spectrum) on the same grid, which is
+    `upsample` times finer than the camera.
+    """
+    from matplotlib.figure import Figure  # Agg canvas; no GUI backend needed
+
+    h, w = spectra[0][1].shape
+    fx = np.fft.fftshift(np.fft.fftfreq(w, d=1.0 / upsample))
+    fy = np.fft.fftshift(np.fft.fftfreq(h, d=1.0 / upsample))
+    dfx, dfy = fx[1] - fx[0], fy[1] - fy[0]
+    # Row 0 is the most negative fy; keep y increasing downwards to match the image.
+    extent = (fx[0] - dfx / 2, fx[-1] + dfx / 2, fy[-1] + dfy / 2, fy[0] - dfy / 2)
+
+    panel_in = min(max(h, w), 900) / 100
+    fig = Figure(figsize=(len(spectra) * (panel_in + 1.2), panel_in + 0.9), dpi=100,
+                 layout="constrained")
+    axes = fig.subplots(1, len(spectra), squeeze=False)[0]
+    for ax, (title, S) in zip(axes, spectra):
+        mag = np.log1p(np.abs(np.fft.fftshift(S)))
+        lo, hi = np.percentile(mag, [1, 99.99])
+        im = ax.imshow(mag, cmap="gray", vmin=lo, vmax=hi, extent=extent,
+                       interpolation="antialiased")
+        ax.set_title(title)
+        ax.set_xlabel(r"$f_x$ (cycles / camera px)")
+        ax.set_ylabel(r"$f_y$ (cycles / camera px)")
+        fig.colorbar(im, ax=ax, shrink=0.8, label="log(1 + |F|)")
+    fig.savefig(path)
 
 
 def save_results(result, out_dir):
@@ -412,9 +490,10 @@ def save_results(result, out_dir):
     gap = np.full((sim.shape[0], 8), 255, np.uint8)
     cv2.imwrite(os.path.join(out_dir, "comparison_widefield_vs_sim.png"),
                 np.hstack([_to_uint8(wf), gap, _to_uint8(sim)]))
-    cv2.imwrite(os.path.join(out_dir, "spectra_widefield_vs_sim.png"),
-                np.hstack([_log_spectrum(result["widefield_spectrum"]), gap,
-                           _log_spectrum(result["sim_spectrum"])]))
+    _save_spectra([("Widefield spectrum", result["widefield_spectrum"]),
+                   ("SIM spectrum", result["sim_spectrum"])],
+                  result["params"]["upsample"],
+                  os.path.join(out_dir, "spectra_widefield_vs_sim.png"))
     with open(os.path.join(out_dir, "reconstruction_params.json"), "w") as f:
         json.dump(result["params"], f, indent=2)
 
@@ -444,17 +523,33 @@ def reconstruct_dir(capture_dir, out_dir=None, **kw):
 def add_reconstruction_args(p):
     p.add_argument("--cutoff", type=float, default=None,
                    help="OTF cutoff in cycles/camera px (default: estimated from the data)")
-    p.add_argument("--wiener", type=float, default=0.1,
-                   help="Wiener parameter; raise it if the result is noisy (default 0.1)")
+    p.add_argument("--wiener", type=float, default=None,
+                   help="Wiener parameter; raise it if the result is noisy "
+                        "(default 0.1, or 0.01 with --standard / --weighting modulation)")
     p.add_argument("--upsample", default="auto", choices=["auto", "1", "2"])
     p.add_argument("--no-refine-k", action="store_true",
                    help="use the manifest's fringe vectors as-is instead of fitting them")
+    p.add_argument("--standard", action="store_true",
+                   help="opt-in method against honeycomb artifacts: modulation weighting, "
+                        "OTF attenuation 0.99 and brightness equalisation (Wiener 0.01 unless given)")
+    p.add_argument("--weighting", choices=["equal", "modulation"], default=None,
+                   help="side-band weighting: equal (default, original method) or modulation")
+    p.add_argument("--attenuation", type=float, default=None,
+                   help="OTF attenuation strength 0-1 (default 0 = off; 0.99 with --standard)")
+    p.add_argument("--attenuation-width", type=float, default=0.15,
+                   help="OTF attenuation width as a fraction of the cutoff (default 0.15)")
+    p.add_argument("--normalize", action="store_true",
+                   help="equalise frame brightness within each angle (on with --standard)")
 
 
 def reconstruction_kwargs(a):
+    std = a.standard
     return dict(cutoff=a.cutoff, wiener=a.wiener,
                 upsample=a.upsample if a.upsample == "auto" else int(a.upsample),
-                refine_k=not a.no_refine_k)
+                refine_k=not a.no_refine_k,
+                weighting=a.weighting or ("modulation" if std else "equal"),
+                attenuation=a.attenuation if a.attenuation is not None else (0.99 if std else 0.0),
+                attenuation_width=a.attenuation_width, normalize=a.normalize or std)
 
 
 def main():
