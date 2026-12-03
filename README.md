@@ -108,9 +108,30 @@ Measured on the foil capture `captures/sim_26-12-02_17-36-46` (fringe modulation
 
 Part of the original method's sharper edge is ringing (the 15.7 % overshoot) from over-amplifying the weakest angle. A horizontal edge is sharpened mostly by the angle whose fringes run parallel to it, so edges in different directions gain differently. Improving the weakest angle's fringe contrast sharpens its edges more.
 
+## SIPS (tag-pair orientation)
+`python/sips.py` implements Structured-Illumination Point-Separation microscopy (Z. Azizi, PhD thesis, Northeastern 2025, https://doi.org/10.17760/D20776347). It estimates the orientation of two fluorescent tags spaced below the resolution limit, such as the two tags on a collagen monomer. It uses the same raw captures as SIM (`sim_run.py --no-reconstruct` is enough):
+```
+python python/sips.py captures/sim_...                      # detect spots, analyse each
+python python/sips.py captures/sim_... --center 512 300     # one region (col row)
+```
+For each pattern angle, the three phase frames are combined into one complex image, `C = sum I_n exp(-i phi_n)`, whose phase records where each tag sits along the fringe. The phase is taken in a 16 px region around a spot and Fourier-transformed. The minimum of the Radon transform through the spectrum's centre gives the tag orientation. Results from the three pattern angles are then combined; a pattern whose fringes run parallel to the tag pair cannot see its orientation. Output goes to `captures/sim_.../sips/`: complex magnitude and phase per angle (`.tif`), one figure per spot and angle (in the layout of thesis Fig. 16), and `sips_results.csv` (orientation in degrees, counter-clockwise from horizontal as displayed).
+
+The processing adds three steps the thesis does not have, each of which can be switched off: the phase is re-referenced to the region's mean, low-signal pixels are flattened (`--mask`), and a Hann window is applied before the FFT. `--thesis` uses exactly the thesis processing. In simulation, the additions reduce the error at 100 nm separation from 13-35 deg to 5-18 deg.
+
+**No real data has been analysed yet.** To test without data, `--simulate` generates thesis-style two-tag images. For example, `python python/sips.py --simulate --separation-nm 100 --angle 30 --pattern-angles 0 120 240 --trials 20` prints the error-ellipse statistics of thesis section 6.2. In simulation (NA 0.75, 130 nm pixels, the 9.4 px binary patterns, random orientation), the mean orientation error is:
+
+| photons per image | 50 nm | 100 nm | 200 nm | 300 nm |
+|---|---|---|---|---|
+| 1,000 | 41 deg | 16 deg | 5 deg | 3 deg |
+| 10,000 | 21 deg | 7 deg | 3 deg | 2 deg |
+| 300,000 (thesis) | 7 deg | 6 deg | 3 deg | 2 deg |
+
+A random guess averages 45 deg. Below about 100 nm, accuracy depends strongly on the photon count.
+
 ## Scripts
 | Script | Purpose |
 |---|---|
+| `sips.py` | SIPS orientation analysis of tag pairs, plus a simulator (see above). |
 | `sim_gui.py` | The GUI. |
 | `sim_run.py` | Capture a pattern set and reconstruct it. |
 | `sim_reconstruct.py` | Reconstruct a capture folder. |
