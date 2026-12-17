@@ -15,8 +15,7 @@ Steps:
    from the reconstruction's fringe vectors.
 4. Check the result. Nothing is changed if a check fails.
 5. Write it into sim_patterns.py (backup: sim_patterns.py.bak) and update the
-   pattern set's manifest.json (backup kept beside it). The bitmaps are never
-   touched, so the DMD never needs to be flashed again after recalibrating.
+   pattern set's manifest.json (backup kept beside it).
 
 --dry-run does steps 1-4 and reports, without changing sim_patterns.py or
 the pattern set. (It does update the capture folder's own manifest copy and
